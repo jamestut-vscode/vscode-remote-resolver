@@ -2,6 +2,9 @@ import * as vscode from 'vscode';
 import * as cp from 'child_process';
 import * as tm from './meta';
 
+// How long a process may take to stop after its stdin was closed, in milliseconds.
+const END_TIMEOUT = 2000;
+
 export function makeAuthority(
     transportInfo: tm.PipeTransportInfo,
     connectionToken: string | undefined
@@ -38,6 +41,8 @@ class PipeTransport implements vscode.ManagedMessagePassing {
         this.child.stdout!.on('data', (data) => {
             this.eeDidReceiveMessage.fire(data);
         });
+        // A process that is gone is reported by the end of its stdout.
+        this.child.stdin!.on('error', () => { });
         this.child.stdout!.on('close', () => {
             this.eeDidEnd.fire();
             this.eeDidClose.fire(undefined);
@@ -49,6 +54,9 @@ class PipeTransport implements vscode.ManagedMessagePassing {
     }
 
     end(): void {
-        this.child.kill('SIGTERM');
+        // Closing stdin lets the process pass on what was written last. Stop it if it stays.
+        this.child.stdin!.end();
+        const timer = setTimeout(() => this.child.kill('SIGTERM'), END_TIMEOUT);
+        this.child.once('exit', () => clearTimeout(timer));
     }
 }
