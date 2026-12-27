@@ -54,16 +54,13 @@ export async function activate(context: vscode.ExtensionContext) {
     }
 
     context.subscriptions.push(vscode.commands.registerCommand('remote-resolver.manager.remove',
-        treeviewCommands.remoteManagerRemoveRemoteCommand));
+        treeviewCommands.remoteManagerDeleteCommand));
 
     context.subscriptions.push(vscode.commands.registerCommand('remote-resolver.manager.addFolder',
         treeviewCommands.remoteManagerAddDirCommand));
 
     context.subscriptions.push(vscode.commands.registerCommand('remote-resolver.manager.renameFolder',
         treeviewCommands.remoteManagerRenameDirCommand));
-
-    context.subscriptions.push(vscode.commands.registerCommand('remote-resolver.manager.removeFolder',
-        treeviewCommands.remoteManagerRemoveDirCommand));
 
     // these get no arguments from the keyboard and the command palette
     context.subscriptions.push(vscode.commands.registerCommand('remote-resolver.manager.moveToFolder',

@@ -64,50 +64,36 @@ export async function remoteManagerEditOrAddCommand(
 }
 
 /**
+ * Delete folders and remotes, also a mix of them.
  * @param selected All selected items, if the clicked one is one of them.
- * @returns the items of the same kind as the clicked one that a command has to act on
  */
-function getSelectedItems<T extends vscode.TreeItem>(
-    clicked: T,
-    selected: readonly vscode.TreeItem[] | undefined,
-    kind: new (...args: any[]) => T
-): T[] {
-    if (!selected?.includes(clicked)) return [clicked];
-    return selected.filter((v): v is T => v instanceof kind);
-}
-
-export function remoteManagerRemoveRemoteCommand(
-    remoteItem: treeview.RemoteTreeItem,
+export function remoteManagerDeleteCommand(
+    clicked: treeview.DirectoryTreeItem | treeview.RemoteTreeItem,
     selected?: readonly vscode.TreeItem[]
 ) {
-    const items = getSelectedItems(remoteItem, selected, treeview.RemoteTreeItem);
-    const confirmed = () => {
-        treeview.modifyConnData(connData =>
-            // some might be deleted already
-            items.filter(v => common.deleteRemote(connData, v.entryId)).length > 0);
-    };
-    if (items.length === 1) {
-        uihelper.remoteDeleteConfirmDialog(items[0].remoteInfo, confirmed);
-    } else {
-        uihelper.commonDeleteConfirmDialog(`Confirm delete ${items.length} remotes`, confirmed);
+    const items = selected?.includes(clicked) ? selected : [clicked];
+    const dirs = items.filter(v => v instanceof treeview.DirectoryTreeItem);
+    const remotes = items.filter(v => v instanceof treeview.RemoteTreeItem);
+
+    const parts: string[] = [];
+    if (dirs.length === 1) {
+        parts.push(`'${dirs[0].label}' and all of its entries`);
+    } else if (dirs.length) {
+        parts.push(`${dirs.length} folders and all of their entries`);
     }
-}
-
-export function remoteManagerRemoveDirCommand(
-    dirItem: treeview.DirectoryTreeItem,
-    selected?: readonly vscode.TreeItem[]
-) {
-    const items = getSelectedItems(dirItem, selected, treeview.DirectoryTreeItem);
-    uihelper.commonDeleteConfirmDialog(
-        items.length === 1 ?
-            `Confirm delete '${items[0].label}' and all of its entries` :
-            `Confirm delete ${items.length} folders and all of their entries`,
-        () => {
-            treeview.modifyConnData(connData =>
-                // some might be deleted already, also along with a folder above them
-                items.filter(v => common.deleteDirectory(connData, v.entryId)).length > 0);
-        }
-    );
+    if (remotes.length === 1) {
+        parts.push(`'${remotes[0].remoteInfo.displayLabel}'`);
+    } else if (remotes.length) {
+        parts.push(`${remotes.length} remotes`);
+    }
+    uihelper.commonDeleteConfirmDialog(`Confirm delete ${parts.join(", and ")}`, () => {
+        treeview.modifyConnData(connData => {
+            // some might be deleted already, also along with a folder above them
+            const deletedRemotes = remotes.filter(v => common.deleteRemote(connData, v.entryId));
+            const deletedDirs = dirs.filter(v => common.deleteDirectory(connData, v.entryId));
+            return deletedRemotes.length > 0 || deletedDirs.length > 0;
+        });
+    });
 }
 
 export async function remoteManagerShiftCommand(direction: 'up' | 'down', clicked: unknown, selected: unknown) {
