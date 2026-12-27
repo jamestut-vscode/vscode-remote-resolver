@@ -105,7 +105,7 @@ async function quickPicked(picked: ExtendedQuickPickItem) {
         {
             label: "Modify Remote",
             command: async () => {
-                const newAddr = await uihelper.promptRemoteInput(remoteInfo);
+                const newAddr = await uihelper.promptRemoteInput(remoteInfo, "Edit Remote Address");
                 if (newAddr === undefined) return;
                 let newLabel = await uihelper.promptLabelInput(remoteInfo);
                 if (newLabel === undefined) return;

@@ -31,7 +31,7 @@ export async function promptRemoteInput(
     title: string | undefined = undefined
 ) {
     return await vscode.window.showInputBox({
-        title: title || "Enter Remote Target",
+        title: title || "Enter Remote Address",
         placeHolder: "transport method+address(+connection token)",
         value: remoteToEdit?.address,
         validateInput: validateRemoteInput,
