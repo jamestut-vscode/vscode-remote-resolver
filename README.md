@@ -1,6 +1,8 @@
 # VSCode REH Connector
 
-Use this extension to connect to a remote VSCode REH (Remote Extension Host) server. This extension is similar to the official [VSCode Remote Extension](https://github.com/microsoft/vscode-remote-release), but this is geared towards those who prefers manual configurations or users of non-official version of Visual Studio Code (e.g. [OSS version of VSCode](https://github.com/microsoft/vscode) and [VSCodium](https://vscodium.com/)).
+Use this extension to connect to a remote VSCode REH (Remote Extension Host) server. This extension is similar to the official [VSCode Remote Extension](https://github.com/microsoft/vscode-remote-release), but this is geared towards those who prefer manual configuration.
+
+**This extension only works with [Aether](https://github.com/jamestut-vscode/aether)**, a customized version of VSCode that already includes it. It depends on APIs that other builds of VSCode do not have.
 
 By setting up the REH independently instead of automatically like the official VSCode SSH Extension, there are many advantages. For example:
 
@@ -8,13 +10,23 @@ By setting up the REH independently instead of automatically like the official V
 - Ability to run REH as users other than your SSH login. For example, this allows us to run VSCode REH as `root` when the SSH server does not allow direct root login, but allows `sudo` access.
 - by daemonizing the REH on the remote host, instant reconnection can be achieved.
 
-This extension is bundled in my [customized version of VSCode](https://github.com/jamestut/vscode). This extension can be compiled separately, but it will need the appropriate `.d.ts` files from VSCode. This extension depends on the additional APIs provided in the customized VSCode, thus it might not work on properly on the mainline versions of VSCode.
+This extension can be compiled separately, but it will need the appropriate `.d.ts` files from Aether's version of VSCode.
 
 ## Usage
 
 - Start the VSCode server on the remote host. The VSCode server has to be of the exact same version and commit hash as the local VSCode instance.
 - This extension's commands are available under the **REH Connector** group name. Use one of those commands to connect to a VSCode REH instance.
 - Alternatively, click the remote host indicator on the bottom left to list and open commands exclusively from remote connector extensions.
+
+## Arranging the Remote List
+
+Saved remotes are listed in the **Remote List** view of the **Remote Manager** in the activity bar. Folders are always listed above remotes. You can rearrange both in these ways:
+
+- Drag them. A line shows where they will land. Drop them on the middle of a folder to move them into it, or on the empty area below the list to move them to the end of the top level.
+- Right-click them and choose **Move to Folder...**, **Move Up**, or **Move Down**. These commands are also in the command palette while the view is visible.
+- Press `Alt+Up` or `Alt+Down` (`Option+Up` or `Option+Down` on macOS) while the list has the focus.
+
+To move or delete several entries at once, select them first with `Ctrl` (`Cmd` on macOS) or `Shift`.
 
 ## Remote Specifications
 
