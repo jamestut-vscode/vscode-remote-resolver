@@ -20,12 +20,10 @@ export async function activate(context: vscode.ExtensionContext) {
 
     vscode.commands.executeCommand('setContext', 'forwardedPortsViewEnabled', true);
 
-    await common.maybeUpgradeConnData();
+    await common.checkConnDataVersion();
 
-    // preload data so that common.currConnData is never undefined
-    await common.getConnData();
-
-    treeview.initializeTreeView();
+    // this also loads the data. If that fails, the user is told, and the rest must still work.
+    await treeview.initializeTreeView();
 
     context.subscriptions.push(vscode.workspace.registerRemoteAuthorityResolver('jra',
         new authority.AuthorityResolver()));

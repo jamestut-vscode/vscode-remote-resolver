@@ -8,19 +8,20 @@ import * as commands from './commands';
 export async function remoteManagerEditOrAddCommand(
     remoteItem: treeview.DirectoryTreeItem | treeview.RemoteTreeItem | treeview.RecentRemoteTreeItem | undefined
 ) {
-    const connData = await common.getConnData();
+    const connData = await uihelper.getConnDataOrShowError();
+    if (!connData) return;
+
     let remoteToEdit: common.RemoteInfo | undefined = undefined;
-    let parentDirId: string;
+    // only used if we're adding a new remote
+    let parentDirId = "root";
     if (remoteItem instanceof treeview.DirectoryTreeItem) {
         // we're adding a new remote from a folder
         parentDirId = remoteItem.entryId;
+    } else if (remoteItem instanceof treeview.RemoteTreeItem) {
+        // prefer the current data, as the tree might be outdated
+        remoteToEdit = connData.remotes.get(remoteItem.entryId) ?? remoteItem.remoteInfo;
     } else {
         remoteToEdit = remoteItem?.remoteInfo;
-        parentDirId = treeview.getDirId(remoteItem?.parentDir);
-    }
-    const parentDirInfo = connData.directories.get(parentDirId);
-    if (!parentDirInfo) {
-        throw new Error(`Error retreiving directory info for '${parentDirId}'`);
     }
 
     const inputAddr = await uihelper.promptRemoteInput(
@@ -48,84 +49,73 @@ export async function remoteManagerEditOrAddCommand(
         return;
     }
 
-    let remoteId;
-    if (remoteItem instanceof treeview.RemoteTreeItem) {
-        remoteId = remoteItem.entryId;
-    } else {
-        // we're creating new remote instead of editing: update the dir info of the parent
-        remoteId = common.genId("remote");
-        parentDirInfo.remoteIds.push(remoteId);
-    }
-    connData.remotes.set(remoteId, newRemoteInfo);
-
-    commonTreeviewUpdate(remoteItem?.parentDir);
-}
-
-export async function remoteManagerRemoveRemoteCommand(remoteItem: treeview.RemoteTreeItem) {
-    const connData = await common.getConnData();
-    const parentDirId = treeview.getDirId(remoteItem.parentDir);
-    const parentDirInfo = connData.directories.get(parentDirId)!;
-    const remoteInfo = connData.remotes.get(remoteItem.entryId)!;
-
-    uihelper.remoteDeleteConfirmDialog(remoteInfo, () => {
-        parentDirInfo.remoteIds.splice(remoteItem.entryIndex, 1);
-        connData.remotes.delete(remoteItem.entryId);
-        commonTreeviewUpdate(remoteItem.parentDir);
+    await treeview.modifyConnData(connData => {
+        if (remoteItem instanceof treeview.RemoteTreeItem) {
+            if (!connData.remotes.has(remoteItem.entryId)) {
+                throw new Error(`Remote '${remoteItem.remoteInfo.displayLabel}' no longer exists`);
+            }
+            connData.remotes.set(remoteItem.entryId, newRemoteInfo);
+        } else {
+            // we're creating new remote instead of editing: update the dir info of the parent
+            const remoteId = common.genId("remote", connData);
+            getDirInfo(connData, parentDirId).remoteIds.push(remoteId);
+            connData.remotes.set(remoteId, newRemoteInfo);
+        }
+        return true;
     });
 }
 
-export async function remoteManagerRemoveDirCommand(dirItem: treeview.DirectoryTreeItem) {
-    const connData = await common.getConnData();
-    const parentDirInfo = connData.directories.get(treeview.getDirId(dirItem.parentDir))!;
+export function remoteManagerRemoveRemoteCommand(remoteItem: treeview.RemoteTreeItem) {
+    uihelper.remoteDeleteConfirmDialog(remoteItem.remoteInfo, () => {
+        treeview.modifyConnData(connData => common.deleteRemote(connData, remoteItem.entryId));
+    });
+}
 
+export function remoteManagerRemoveDirCommand(dirItem: treeview.DirectoryTreeItem) {
     uihelper.commonDeleteConfirmDialog(
         `Confirm delete '${dirItem.label}' and all of its entries`,
-        async () => {
-            parentDirInfo.dirIds.splice(dirItem.entryIndex, 1);
-            await removeDirRecursive(dirItem.entryId);
-            commonTreeviewUpdate(dirItem.parentDir);
+        () => {
+            treeview.modifyConnData(connData => common.deleteDirectory(connData, dirItem.entryId));
         }
     );
 }
 
-async function removeDirRecursive(dirId: string) {
-    const connData = await common.getConnData();
-    const rmDirInfo = connData.directories.get(dirId);
-    if (rmDirInfo === undefined) return;
-
-    for (const chldRemoteId of rmDirInfo.remoteIds) {
-        connData.remotes.delete(chldRemoteId);
+function getDirInfo(connData: common.ContainerInfo, dirId: string): common.DirectoryInfo {
+    const dirInfo = connData.directories.get(dirId);
+    if (!dirInfo) {
+        throw new Error("The folder no longer exists");
     }
-    for (const chldDirId of rmDirInfo.dirIds) {
-        await removeDirRecursive(chldDirId);
-    }
-    connData.directories.delete(dirId);
+    return dirInfo;
 }
 
-export function remoteManagerRenameDirCommand(dirItem: treeview.DirectoryTreeItem) {
+export async function remoteManagerRenameDirCommand(dirItem: treeview.DirectoryTreeItem) {
     const currName = dirItem.label?.toString();
-    commonFolderNameInputDialog(currName, async (newName) => {
+    await commonFolderNameInputDialog(currName, async (newName) => {
         if (newName === currName) {
             return;
         }
-        const connData = await common.getConnData();
-        connData.directories.get(dirItem.entryId)!.label = newName;
-        commonTreeviewUpdate(dirItem.parentDir);
-    })
-}
-
-export function remoteManagerAddDirCommand(parentDir: treeview.DirectoryTreeItem | undefined) {
-    commonFolderNameInputDialog(undefined, async (newName) => {
-        const parentDirId = treeview.getDirId(parentDir);
-        const connData = await common.getConnData();
-        const newDirId = common.genId("dir");
-        connData.directories.set(newDirId, new common.DirectoryInfo(newName));
-        connData.directories.get(parentDirId)!.dirIds.push(newDirId);
-        commonTreeviewUpdate(parentDir);
+        await treeview.modifyConnData(connData => {
+            getDirInfo(connData, dirItem.entryId).label = newName;
+            return true;
+        });
     });
 }
 
-async function commonFolderNameInputDialog(prefill: string | undefined, confirmCallback: (arg: string) => void) {
+export async function remoteManagerAddDirCommand(parentDir: treeview.DirectoryTreeItem | undefined) {
+    await commonFolderNameInputDialog(undefined, async (newName) => {
+        await treeview.modifyConnData(connData => {
+            const newDirId = common.genId("dir", connData);
+            getDirInfo(connData, treeview.getDirId(parentDir)).dirIds.push(newDirId);
+            connData.directories.set(newDirId, new common.DirectoryInfo(newName));
+            return true;
+        });
+    });
+}
+
+async function commonFolderNameInputDialog(prefill: string | undefined, confirmCallback: (arg: string) => Promise<void>) {
+    // refuse early if the data cannot be loaded
+    if (!await uihelper.getConnDataOrShowError()) return;
+
     const inputLabel = await vscode.window.showInputBox({
         title: "Folder name",
         value: prefill
@@ -135,7 +125,7 @@ async function commonFolderNameInputDialog(prefill: string | undefined, confirmC
     if (!inputLabel)
         return;
 
-    confirmCallback(inputLabel);
+    await confirmCallback(inputLabel);
 }
 
 export function connect(
@@ -143,13 +133,4 @@ export function connect(
     reuseWindow: boolean
 ) {
     return commands.connectAuthority(item.remoteInfo, reuseWindow);
-}
-
-/**
- * Convenience hunction to trigger Memento update + update the treeview.
- * @param parentDir If specified, only the items in this argument will be updated instead of the whole treeview.
- */
-async function commonTreeviewUpdate(parentDir: treeview.DirectoryTreeItem | undefined) {
-    await common.updateConnData();
-    treeview.remoteManagerDataProvider.refresh(parentDir);
 }

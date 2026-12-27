@@ -2,6 +2,18 @@ import * as vscode from 'vscode';
 import * as common from './common';
 import * as remoteParse from './remoteParse';
 
+/**
+ * @returns undefined if the data cannot be loaded: the user has been told why
+ */
+export async function getConnDataOrShowError(): Promise<common.ContainerInfo | undefined> {
+    try {
+        return await common.getConnData();
+    } catch (err) {
+        vscode.window.showErrorMessage(err.message);
+        return undefined;
+    }
+}
+
 export function validateRemoteInput(value: string): string | undefined {
     if (!value) {
         return "Empty remote";

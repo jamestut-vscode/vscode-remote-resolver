@@ -4,25 +4,36 @@ import { dataStor } from './extension';
 
 export let remoteManagerDataProvider: RemoteManagerDataProvider;
 
-type RefreshReqType = Set<DirectoryTreeItem|undefined>;
-
 class RemoteManagerDataProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
-	private _generationId: number;
+	private _connData = new common.ContainerInfo();
+	// last loading error shown, to not repeat it whenever the window is focused
+	private _shownError: string | undefined;
 	private _onDidChangeTreeData: vscode.EventEmitter<vscode.TreeItem | undefined | void> = new vscode.EventEmitter<vscode.TreeItem | undefined | void>();
 	readonly onDidChangeTreeData: vscode.Event<vscode.TreeItem | undefined | void> = this._onDidChangeTreeData.event;
 
-	constructor(private _connData: common.ContainerInfo) {
-		this._generationId = 0;
-	}
+	/**
+	 * Reload the tree if the data has changed. Never rejects.
+	 * @param quiet Do not show an error message if the data cannot be loaded.
+	 */
+	async refresh(quiet: boolean = false) {
+		let connData: common.ContainerInfo;
+		try {
+			connData = await common.getConnData();
+		} catch (err) {
+			console.error(err);
+			if (!quiet && err.message !== this._shownError) {
+				this._shownError = err.message;
+				vscode.window.showErrorMessage(err.message);
+			}
+			// keep the present tree: the next refresh tries again
+			return;
+		}
+		this._shownError = undefined;
 
-	async refresh(dirToRefresh: DirectoryTreeItem | undefined = undefined) {
-		const newGenId = dataStor.get<number>(common.CONNMGR_DATA_GENID_KEY, 0);
-		if (newGenId == this._generationId) return;
-
-		this._generationId = newGenId;
-		this._connData = await common.getConnData();
-
-		this._onDidChangeTreeData.fire(dirToRefresh);
+		// every reload and every change results in a new object
+		if (connData === this._connData) return;
+		this._connData = connData;
+		this._onDidChangeTreeData.fire();
 	}
 
 	getTreeItem(element: vscode.TreeItem): vscode.TreeItem {
@@ -51,19 +62,17 @@ class RemoteManagerDataProvider implements vscode.TreeDataProvider<vscode.TreeIt
 		const dirInfo = this._connData.directories.get(dirId);
 		if (dirInfo) {
 			// directories always come on top before the remotes
-			for (let i = 0; i < dirInfo.dirIds.length; ++i) {
-				const chldDirId = dirInfo.dirIds[i];
+			for (const chldDirId of dirInfo.dirIds) {
 				const chldDir = this._connData.directories.get(chldDirId);
 				if (chldDir) {
-					ret.push(new DirectoryTreeItem(chldDir.label, i, chldDirId, parentElement));
+					ret.push(new DirectoryTreeItem(chldDir.label, chldDirId, parentElement));
 				}
 			}
 
-			for (let i = 0; i < dirInfo.remoteIds.length; ++i) {
-				const chldRemoteId = dirInfo.remoteIds[i];
+			for (const chldRemoteId of dirInfo.remoteIds) {
 				const remoteInfo = this._connData.remotes.get(chldRemoteId);
 				if (remoteInfo) {
-					ret.push(new RemoteTreeItem(remoteInfo, i, chldRemoteId, parentElement));
+					ret.push(new RemoteTreeItem(remoteInfo, chldRemoteId, parentElement));
 				}
 			}
 		}
@@ -88,11 +97,9 @@ class RemoteManagerDragProvider implements vscode.TreeDragAndDropController<vsco
 	}
 
 	async handleDrop?(target: vscode.TreeItem | undefined, _dataTransfer: vscode.DataTransfer, _token: vscode.CancellationToken): Promise<void> {
-		if (this.itemToMove === undefined) {
-			return;
-		}
-		if (target === this.itemToMove) {
-			// make sure we're not moving things to itself
+		const source = this.itemToMove;
+		this.itemToMove = undefined;
+		if (source === undefined) {
 			return;
 		}
 		if (!(target instanceof RemoteTreeItem || target instanceof DirectoryTreeItem || target === undefined)) {
@@ -100,121 +107,73 @@ class RemoteManagerDragProvider implements vscode.TreeDragAndDropController<vsco
 			return;
 		}
 
-		const dirTreeToRefresh: RefreshReqType = new Set<DirectoryTreeItem|undefined>();
-		await this.#handleDrop(this.itemToMove, target, dirTreeToRefresh);
-		this.itemToMove = undefined;
+		await modifyConnData(connData => moveEntry(connData, source, target));
+	}
+}
 
-		if (dirTreeToRefresh.size) {
-			await common.updateConnData();
-			// micro-optimisation is the root of all evil
-			if (dirTreeToRefresh.size === 1) {
-				for (const d of dirTreeToRefresh) {
-					remoteManagerDataProvider.refresh(d);
-				}
-			} else {
-				remoteManagerDataProvider.refresh();
-			}
-		}
+/**
+ * Move an entry into a folder, or to the position of another remote. The tree items
+ * may be outdated: only their IDs are used, everything else is looked up in connData.
+ * @returns false if there is nothing to move
+ */
+function moveEntry(
+	connData: common.ContainerInfo,
+	source: DirectoryTreeItem | RemoteTreeItem,
+	target: DirectoryTreeItem | RemoteTreeItem | undefined
+): boolean {
+	const listName = source instanceof DirectoryTreeItem ? 'dirIds' : 'remoteIds';
+	const findList = (id: string) =>
+		[...connData.directories.values()].map(v => v[listName]).find(v => v.includes(id));
+
+	const srcList = findList(source.entryId);
+	// deleted in the meantime
+	if (!srcList) return false;
+	const srcIndex = srcList.indexOf(source.entryId);
+
+	let tgtList: string[] | undefined;
+	let dstIndex: number;
+	if (target instanceof RemoteTreeItem) {
+		// a folder cannot be arranged among remotes
+		if (source instanceof DirectoryTreeItem) return false;
+		tgtList = findList(target.entryId);
+		if (!tgtList) return false;
+		dstIndex = tgtList.indexOf(target.entryId);
+		if (srcList === tgtList && srcIndex === dstIndex) return false;
+	} else {
+		const tgtDirId = getDirId(target);
+		tgtList = connData.directories.get(tgtDirId)?.[listName];
+		// target deleted in the meantime, or the source is already in there
+		if (!tgtList || srcList === tgtList) return false;
+		// a folder cannot be moved into itself or its descendant
+		if (source instanceof DirectoryTreeItem &&
+			common.getDirIdsRecursive(connData, source.entryId).has(tgtDirId)) return false;
+		dstIndex = tgtList.length;
 	}
 
-	async #handleDrop(
-		source: DirectoryTreeItem | RemoteTreeItem,
-		target: DirectoryTreeItem | RemoteTreeItem | undefined,
-		refreshReq: RefreshReqType
-	): Promise<void> {
-		if (target === undefined || target instanceof DirectoryTreeItem) {
-			await this.#maybeReparent(source, target, refreshReq);
-		} else if (source instanceof RemoteTreeItem && target instanceof RemoteTreeItem) {
-			// same item type == reparent (if needed) + rearrange
-			await this.#rearrangeItem(source, target, refreshReq);
-		}
+	srcList.splice(srcIndex, 1);
+	tgtList.splice(dstIndex, 0, source.entryId);
+	return true;
+}
+
+/**
+ * Change the data, then update the tree. A failure is shown to the user: never rejects.
+ * @param mutate See common.modifyConnData
+ */
+export async function modifyConnData(mutate: (connData: common.ContainerInfo) => boolean) {
+	let failed = false;
+	try {
+		await common.modifyConnData(mutate);
+	} catch (err) {
+		failed = true;
+		vscode.window.showErrorMessage(err.message);
 	}
-
-	async #maybeReparent(
-		item: DirectoryTreeItem | RemoteTreeItem,
-		newParent: DirectoryTreeItem | undefined,
-		refreshReq: RefreshReqType
-	): Promise<boolean> {
-		if (item.parentDir === newParent) {
-			// no need to reparent
-			return false;
-		}
-
-		if (item instanceof DirectoryTreeItem) {
-			// special treatment for directories
-			// check if my new parent would have my oldself as the ancestor
-			if (newParent) {
-				for (let p: DirectoryTreeItem | undefined = newParent; p; p = p?.parentDir) {
-					if (p == item) {
-						return false;
-					}
-				}
-			}
-		}
-
-		// let's do the reparenting
-		refreshReq.add(item.parentDir);
-		refreshReq.add(newParent);
-
-		// move the entry in the data
-		// BEWARE: the TreeItem is not modified
-		const connData = await common.getConnData();
-		const srcDir = connData.directories.get(getDirId(item.parentDir))!;
-		const tgtDir = connData.directories.get(getDirId(newParent))!;
-		const srcList = getAppropriateList(item, srcDir);
-		const tgtList = getAppropriateList(item, tgtDir);
-		tgtList.push(srcList[item.entryIndex]);
-		srcList.splice(item.entryIndex, 1);
-
-		return true;
-	}
-
-	async #rearrangeItem(
-		source: RemoteTreeItem,
-		target: RemoteTreeItem,
-		refreshReq: RefreshReqType
-	): Promise<void> {
-		const connData = await common.getConnData();
-		let srcIndex: number;
-		const dstIndex = target.entryIndex;
-
-		const parentDirInfo = connData.directories.get(getDirId(target.parentDir))!;
-		const targetList = getAppropriateList(target, parentDirInfo);
-
-		if (await this.#maybeReparent(source, target.parentDir, refreshReq)) {
-			// maybeReparent doesn't update the source's index if reparenting happened,
-			// thus we need to infer it by our own
-			srcIndex = targetList.length - 1;
-		} else {
-			srcIndex = source.entryIndex;
-		}
-
-		if (srcIndex === dstIndex) {
-			return;
-		}
-
-		// both source and target should have the same parent at this point
-		refreshReq.add(target.parentDir);
-
-		const srcItem = targetList[srcIndex];
-
-		if (dstIndex > srcIndex) {
-			for (let i = srcIndex; i < dstIndex; ++i) {
-				targetList[i] = targetList[i + 1];
-			}
-		} else {
-			for (let i = srcIndex - 1; i >= dstIndex; --i) {
-				targetList[i + 1] = targetList[i];
-			}
-		}
-		targetList[dstIndex] = srcItem;
-	}
+	// one error message is enough
+	await remoteManagerDataProvider.refresh(failed);
 }
 
 export class RemoteTreeItem extends vscode.TreeItem {
 	constructor(
 		public readonly remoteInfo: common.RemoteInfo,
-		public readonly entryIndex: number,
 		public readonly entryId: string,
 		public readonly parentDir: DirectoryTreeItem | undefined
 	) {
@@ -255,7 +214,6 @@ export class DirectoryTreeItem extends vscode.TreeItem {
 
 	constructor(
 		label: string,
-		public readonly entryIndex: number,
 		public readonly entryId: string,
 		public readonly parentDir: DirectoryTreeItem | undefined
 	) {
@@ -270,21 +228,10 @@ export function getDirId(item: DirectoryTreeItem | undefined) {
 	return item?.entryId || "root";
 }
 
-/**
- * @returns dirInfo.dirIds if item is a DirectoryTreeItem, or dirInfo.remoteIds if item is a RemoteTreeItem
- */
-function getAppropriateList(item: DirectoryTreeItem | RemoteTreeItem, dirInfo: common.DirectoryInfo): string[] {
-	if (item instanceof DirectoryTreeItem) {
-		return dirInfo.dirIds;
-	} else if (item instanceof RemoteTreeItem) {
-		return dirInfo.remoteIds;
-	} else {
-		throw new Error("Invalid value type");
-	}
-}
-
 export async function initializeTreeView() {
-    remoteManagerDataProvider = new RemoteManagerDataProvider(await common.getConnData());
+	remoteManagerDataProvider = new RemoteManagerDataProvider();
+	// if this fails, the tree stays empty until a later refresh succeeds
+	await remoteManagerDataProvider.refresh();
 	const remoteResolverManagerView = vscode.window.createTreeView('remoteResolverManagerView', {
 		treeDataProvider: remoteManagerDataProvider,
 		dragAndDropController: new RemoteManagerDragProvider()

@@ -11,6 +11,8 @@ const CONNDATA_FILENAME = "remotes.json";
 // internal data versioning
 const CONNMGR_DATA_VERSION_KEY = "version";
 const CURR_CONNMGR_DATA_VERSION = 3;
+// version that we support upgrading from
+const MINIMUM_SUPPORTED_VERSION = 2;
 
 const labelRe = /^[\w\-\. ]+$/;
 const tokenRe = /^[\w\-]+$/;
@@ -21,7 +23,10 @@ const wsfs = vscode.workspace.fs;
 // caching for getConnData
 let currGenId: number = -1;
 let connDataFilePath: vscode.Uri | undefined;
-let currConnData: ContainerInfo;
+let currConnData: ContainerInfo | undefined;
+
+// tail of the queue of loads and saves: see runExclusive
+let connDataQueue: Promise<unknown> = Promise.resolve();
 
 export class RemoteInfo {
 	public readonly displayLabel: string;
@@ -190,22 +195,20 @@ function populateConnDataFilePath() {
 	}
 }
 
-async function readConnDataRaw(): Promise<string> {
+/**
+ * @returns content of the file, or undefined if there is no file yet
+ */
+async function readConnDataRaw(): Promise<string | undefined> {
 	populateConnDataFilePath();
-	let strData: string;
 	try {
-		const rawData = await wsfs.readFile(connDataFilePath!);
-		strData = new TextDecoder().decode(rawData);
+		return new TextDecoder().decode(await wsfs.readFile(connDataFilePath!));
 	} catch (err) {
-		console.error(`Error loading remote data: ${err}`);
-		strData = "";
+		// any other error does not mean that there is no data
+		if (err instanceof vscode.FileSystemError && err.code === 'FileNotFound') {
+			return undefined;
+		}
+		throw err;
 	}
-	return strData;
-}
-
-async function readConnData(): Promise<ContainerInfo> {
-	const strData = await readConnDataRaw();
-	return strData.length ? ContainerInfo.fromJSON(JSON.parse(strData)) : new ContainerInfo();
 }
 
 async function writeConnData(connData: ContainerInfo): Promise<any> {
@@ -215,33 +218,250 @@ async function writeConnData(connData: ContainerInfo): Promise<any> {
 }
 
 /**
- * Call this function to sync the in-memory storage to the underlying storage
+ * Run the loads and saves of this window one at a time, so that they never see
+ * each other's intermediate state.
  */
-export async function updateConnData() {
-	const genId = dataStor.get<number>(CONNMGR_DATA_GENID_KEY, 0);
-	currGenId = (genId + 1) % 0xFFFF;
-	await dataStor.update(CONNMGR_DATA_GENID_KEY, currGenId);
-	await writeConnData(currConnData);
+function runExclusive<T>(task: () => Promise<T>): Promise<T> {
+	const ret = connDataQueue.then(task);
+	connDataQueue = ret.catch(() => { });
+	return ret;
 }
 
-async function maybeAssignRootDirectory() {
-	if (!currConnData.directories.has("root")) {
-		currConnData.directories.set("root", new DirectoryInfo("root"));
-		await updateConnData();
+/**
+ * Save the data, then tell the other windows about it. Only saved data is cached.
+ */
+async function updateConnData(connData: ContainerInfo) {
+	currConnData = undefined;
+	try {
+		await writeConnData(connData);
+	} catch (err) {
+		throw new Error(`Cannot save the remote list: ${err.message}`);
 	}
+	currConnData = connData;
+	// other windows reload when this changes: the file must be complete by now
+	currGenId = (dataStor.get<number>(CONNMGR_DATA_GENID_KEY, 0) + 1) % 0xFFFF;
+	await dataStor.update(CONNMGR_DATA_GENID_KEY, currGenId);
 }
 
-export async function getConnData(): Promise<ContainerInfo> {
-	const gsGenId = dataStor.get<number>(CONNMGR_DATA_GENID_KEY, 0);
-	if (currConnData === undefined || gsGenId !== currGenId) {
-		currConnData = await readConnData();
-		await maybeAssignRootDirectory();
+/**
+ * Fix the folder structure, so that every entry is reachable from root exactly once.
+ * Nothing but broken references is dropped: orphaned entries are appended to root.
+ * @param obj parsed content of the data file. It is not modified.
+ */
+export function repairConnData(obj: any): { data: any, repaired: boolean } {
+	const isObject = (v: any) => typeof v === 'object' && v !== null && !Array.isArray(v);
+	if (!isObject(obj) || !isObject(obj.directories ?? {}) || !isObject(obj.remotes ?? {})) {
+		throw new Error("Unexpected data structure");
+	}
+
+	let repaired = false;
+	const remotes = new Map<string, any>(Object.entries(obj.remotes ?? {}));
+	const directories = new Map<string, { label: any, dirIds: any[], remoteIds: any[] }>();
+	const toArray = (v: any): any[] => {
+		if (Array.isArray(v)) return v;
+		repaired = true;
+		return [];
+	};
+	for (const [id, dir] of Object.entries<any>(obj.directories ?? {})) {
+		if (isObject(dir)) {
+			directories.set(id, {
+				label: dir.label,
+				dirIds: toArray(dir.dirIds),
+				remoteIds: toArray(dir.remoteIds)
+			});
+		} else {
+			repaired = true;
+		}
+	}
+	if (!directories.has("root")) {
+		directories.set("root", { label: "root", dirIds: [], remoteIds: [] });
+		repaired = true;
+	}
+
+	// root counts as seen from the start, hence it can never be a child
+	const seenDirs = new Set<string>(["root"]);
+	const seenRemotes = new Set<string>();
+	const filterIds = (ids: any[], known: Map<string, any>, seen: Set<string>) => ids.filter(id => {
+		if (!known.has(id) || seen.has(id)) {
+			repaired = true;
+			return false;
+		}
+		seen.add(id);
+		return true;
+	});
+	// breadth first: the occurrence nearest to the top is the one to keep
+	const visit = (startId: string) => {
+		const queue = [startId];
+		for (const id of queue) {
+			const dir = directories.get(id)!;
+			dir.dirIds = filterIds(dir.dirIds, directories, seenDirs);
+			dir.remoteIds = filterIds(dir.remoteIds, remotes, seenRemotes);
+			queue.push(...dir.dirIds);
+		}
+	};
+	visit("root");
+
+	const root = directories.get("root")!;
+	const orphansBelow = (dirId: string) => {
+		const ret = new Set<string>();
+		const queue = [dirId];
+		for (const id of queue) {
+			for (const child of directories.get(id)!.dirIds) {
+				if (directories.has(child) && !seenDirs.has(child) && !ret.has(child)) {
+					ret.add(child);
+					queue.push(child);
+				}
+			}
+		}
+		return ret;
+	};
+	for (const dirId of directories.keys()) {
+		if (seenDirs.has(dirId)) continue;
+		// find the top of this subtree. Folders in a cycle are below each other:
+		// any one of them will do.
+		let topId = dirId;
+		for (const otherId of directories.keys()) {
+			if (!seenDirs.has(otherId) && orphansBelow(otherId).has(topId) && !orphansBelow(topId).has(otherId)) {
+				topId = otherId;
+			}
+		}
+		root.dirIds.push(topId);
+		seenDirs.add(topId);
+		visit(topId);
+		repaired = true;
+	}
+	for (const remoteId of remotes.keys()) {
+		if (!seenRemotes.has(remoteId)) {
+			root.remoteIds.push(remoteId);
+			repaired = true;
+		}
+	}
+
+	return {
+		data: {
+			directories: Object.fromEntries(directories),
+			remotes: Object.fromEntries(remotes)
+		},
+		repaired
+	};
+}
+
+/**
+ * Read the file into the cache. On failure, the file is left untouched.
+ */
+async function loadConnData(): Promise<ContainerInfo> {
+	populateConnDataFilePath();
+	const dataVer = dataStor.get<number>(CONNMGR_DATA_VERSION_KEY, CURR_CONNMGR_DATA_VERSION);
+
+	let connData: ContainerInfo;
+	let needsSave: boolean;
+	let gsGenId: number;
+	try {
+		if (dataVer < MINIMUM_SUPPORTED_VERSION || dataVer > CURR_CONNMGR_DATA_VERSION) {
+			throw new Error(`Data version ${dataVer} is unsupported`);
+		}
+
+		let strData: string | undefined;
+		do {
+			// read again if another window saved in the meantime
+			gsGenId = dataStor.get<number>(CONNMGR_DATA_GENID_KEY, 0);
+			strData = await readConnDataRaw();
+		} while (gsGenId !== dataStor.get<number>(CONNMGR_DATA_GENID_KEY, 0));
+
+		const jsonData = strData === undefined ? {} : JSON.parse(strData);
+		const upgraded = dataVer === 2 && connDataUpgrade2(jsonData);
+		const { data, repaired } = repairConnData(jsonData);
+		connData = ContainerInfo.fromJSON(data);
+		needsSave = upgraded || repaired;
+	} catch (err) {
+		throw new Error(`Cannot load the remote list from '${connDataFilePath!.fsPath}': ${err.message}`);
+	}
+
+	if (needsSave) {
+		await updateConnData(connData);
+	} else {
+		currConnData = connData;
 		currGenId = gsGenId;
 	}
-	return currConnData;
+	if (dataVer !== CURR_CONNMGR_DATA_VERSION) {
+		// only now that the converted data is safely stored
+		await dataStor.update(CONNMGR_DATA_VERSION_KEY, CURR_CONNMGR_DATA_VERSION);
+	}
+	return connData;
 }
 
-export function genId(kind: "dir" | "remote", contInfo: ContainerInfo = currConnData): string {
+/**
+ * Get the data for reading. Use modifyConnData to change it.
+ */
+export function getConnData(): Promise<ContainerInfo> {
+	return runExclusive(async () => {
+		const gsGenId = dataStor.get<number>(CONNMGR_DATA_GENID_KEY, 0);
+		if (currConnData === undefined || gsGenId !== currGenId) {
+			return await loadConnData();
+		}
+		return currConnData;
+	});
+}
+
+/**
+ * Change the data and save it.
+ * @param mutate Applies the change to the data, which is freshly read from the file.
+ * It is synchronous so that nothing can come in between. Returns false if there is
+ * nothing to change, or throws to refuse the change: nothing is saved then.
+ */
+export function modifyConnData(mutate: (connData: ContainerInfo) => boolean): Promise<void> {
+	return runExclusive(async () => {
+		const connData = await loadConnData();
+		// do not cache a change that is not saved
+		currConnData = undefined;
+		if (mutate(connData)) {
+			await updateConnData(connData);
+		} else {
+			currConnData = connData;
+		}
+	});
+}
+
+/**
+ * @returns IDs of the given folder and all the folders below it
+ */
+export function getDirIdsRecursive(connData: ContainerInfo, dirId: string): Set<string> {
+	const ret = new Set<string>([dirId]);
+	// a Set iterates over the items added meanwhile, and ignores duplicates
+	for (const id of ret) {
+		connData.directories.get(id)?.dirIds.forEach(v => ret.add(v));
+	}
+	return ret;
+}
+
+/**
+ * @returns false if the remote does not exist
+ */
+export function deleteRemote(connData: ContainerInfo, remoteId: string): boolean {
+	if (!connData.remotes.delete(remoteId)) return false;
+	for (const dirInfo of connData.directories.values()) {
+		dirInfo.remoteIds = dirInfo.remoteIds.filter(v => v !== remoteId);
+	}
+	return true;
+}
+
+/**
+ * Delete a folder and everything in it.
+ * @returns false if the folder does not exist
+ */
+export function deleteDirectory(connData: ContainerInfo, dirId: string): boolean {
+	if (!connData.directories.has(dirId)) return false;
+	for (const id of getDirIdsRecursive(connData, dirId)) {
+		connData.directories.get(id)?.remoteIds.forEach(v => connData.remotes.delete(v));
+		connData.directories.delete(id);
+	}
+	for (const dirInfo of connData.directories.values()) {
+		dirInfo.dirIds = dirInfo.dirIds.filter(v => v !== dirId);
+	}
+	return true;
+}
+
+export function genId(kind: "dir" | "remote", contInfo: ContainerInfo): string {
 	const mapData: Map<string, any> = kind === "remote" ? contInfo.remotes : contInfo.directories;
 	while (true) {
 		let newId = kind.charAt(0);
@@ -256,10 +476,11 @@ export function genId(kind: "dir" | "remote", contInfo: ContainerInfo = currConn
 	}
 }
 
-export async function maybeUpgradeConnData() {
-	// version that we support upgrading from
-	const MINIMUM_SUPPORTED_VERSION = 2;
-
+/**
+ * Check whether the stored data is of a version that this extension can use. An
+ * older supported version is converted when the data is loaded.
+ */
+export async function checkConnDataVersion() {
 	const dataVer = dataStor.get<number>(CONNMGR_DATA_VERSION_KEY);
 	if (dataVer === undefined) {
 		// initialize with a new blank settings instead
@@ -278,8 +499,13 @@ export async function maybeUpgradeConnData() {
 			"Click 'Yes' to reset data or 'No' to stop loading this extension.",
 			"Yes", "No");
 		if (rs === 'Yes') {
-			dataStor.update(CONNMGR_DATA_VERSION_KEY, CURR_CONNMGR_DATA_VERSION);
-			writeConnData(new ContainerInfo());
+			try {
+				// repairing nothing gives an empty root
+				await updateConnData(ContainerInfo.fromJSON(repairConnData({}).data));
+				await dataStor.update(CONNMGR_DATA_VERSION_KEY, CURR_CONNMGR_DATA_VERSION);
+			} catch (err) {
+				vscode.window.showErrorMessage(err.message);
+			}
 			return;
 		} else {
 			vscode.window.showInformationMessage(
@@ -289,27 +515,24 @@ export async function maybeUpgradeConnData() {
 		}
 	}
 
-	switch (dataVer) {
-		case 2:
-			await connDataUpgrade2();
-			break;
+	if (dataVer === 2) {
+		// more straightfoward to just remove the recent connection entry
+		await dataStor.update(RECENT_CONN_KEY, undefined);
 	}
 }
 
-async function connDataUpgrade2() {
-	// upgrade from version 2 to 3
+/**
+ * Convert parsed data from version 2 to 3 in place.
+ * @returns whether anything was converted
+ */
+function connDataUpgrade2(jsonData: any): boolean {
 	console.warn("Upgrading data version 2 to 3 ...");
-	dataStor.update(CONNMGR_DATA_VERSION_KEY, 3);
-	// more straightfoward to just remove the recent connection entry
-	dataStor.update(RECENT_CONN_KEY, undefined);
-
-	const strData = await readConnDataRaw();
-	if (!strData.length) return;
-	
-	const jsonData = JSON.parse(strData);
-	let remotes = jsonData.remotes as { [index: string]: any };
+	const remotes = (jsonData?.remotes ?? {}) as { [index: string]: any };
+	let converted = false;
 	for (const remoteId in remotes) {
 		const remoteObj = remotes[remoteId];
+		// already converted, but the new version number could not be stored
+		if (remoteObj.transport !== undefined) continue;
 		// old version always uses TCP
 		remotes[remoteId] = {
 			"transport": "tcp",
@@ -320,7 +543,7 @@ async function connDataUpgrade2() {
 			"label": remoteObj.label,
 			"connectionToken": remoteObj.connectionToken
 		}
+		converted = true;
 	}
-
-	await writeConnData(ContainerInfo.fromJSON(jsonData));
+	return converted;
 }

@@ -4,16 +4,10 @@ import * as remoteParse from './remoteParse';
 import * as commands from './commands';
 import * as treeview from './treeview';
 import * as uihelper from './uihelper';
-import { dataStor } from './extension';
 
 interface ExtendedQuickPickItem extends vscode.QuickPickItem {
     remoteId: string;
 }
-
-// if genId did not change, don't generate quickPickItems
-let genId: number | undefined;
-let quickPickItems: ExtendedQuickPickItem[] | undefined;
-let connData: common.ContainerInfo | undefined;
 
 function generateFlatRemotes(nfo: common.ContainerInfo): ExtendedQuickPickItem[] {
     interface DirInfo {
@@ -59,15 +53,11 @@ function generateFlatRemotes(nfo: common.ContainerInfo): ExtendedQuickPickItem[]
 }
 
 export async function quickPickCommand() {
-    const newGenId = dataStor.get<number>(common.CONNMGR_DATA_GENID_KEY, 0);
-    if (genId != newGenId || quickPickItems === undefined) {
-        // refresh is needed: regenerate the QP items
-        genId = newGenId;
-        connData = await common.getConnData();
-        quickPickItems = generateFlatRemotes(connData);
-    }
+    const connData = await uihelper.getConnDataOrShowError();
+    if (!connData) return;
+
     const qp = vscode.window.createQuickPick<ExtendedQuickPickItem>();
-    qp.items = quickPickItems;
+    qp.items = generateFlatRemotes(connData);
     qp.onDidAccept(() => {
         if (qp.selectedItems.length === 1) {
             qp.hide();
@@ -80,17 +70,14 @@ export async function quickPickCommand() {
     qp.show();
 }
 
-async function askUpdate() {
-    await common.updateConnData();
-    treeview.remoteManagerDataProvider.refresh();
-}
-
 async function quickPicked(picked: ExtendedQuickPickItem) {
     const remoteId = picked.remoteId;
-    const remoteInfo = connData?.remotes.get(picked.remoteId);
+    const connData = await uihelper.getConnDataOrShowError();
+    if (!connData) return;
 
+    const remoteInfo = connData.remotes.get(remoteId);
     if (remoteInfo === undefined) {
-        vscode.window.showErrorMessage("Remote data not found. Database might be corrupted.");
+        vscode.window.showErrorMessage("The remote no longer exists");
         return;
     }
 
@@ -124,19 +111,23 @@ async function quickPicked(picked: ExtendedQuickPickItem) {
                 if (newLabel === undefined) return;
                 if (!newLabel) newLabel = undefined;
 
-                connData!.remotes.set(
-                    remoteId,
-                    remoteParse.remoteFromAddress(newAddr, newLabel)
-                );
-                askUpdate();
+                await treeview.modifyConnData(connData => {
+                    if (!connData.remotes.has(remoteId)) {
+                        throw new Error(`Remote '${remoteInfo.displayLabel}' no longer exists`);
+                    }
+                    connData.remotes.set(
+                        remoteId,
+                        remoteParse.remoteFromAddress(newAddr, newLabel)
+                    );
+                    return true;
+                });
             }
         },
         {
             label: "Delete Remote",
             command: () => {
                 uihelper.remoteDeleteConfirmDialog(remoteInfo, () => {
-                    connData!.remotes.delete(remoteId);
-                    askUpdate();
+                    treeview.modifyConnData(connData => common.deleteRemote(connData, remoteId));
                 });
             }
         }
