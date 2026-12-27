@@ -26,14 +26,11 @@ export async function remoteManagerEditOrAddCommand(
 
     const inputAddr = await uihelper.promptRemoteInput(
         remoteToEdit,
-        `${remoteToEdit ? "Edit" : "Add"} Remote Address`
+        `${remoteItem instanceof treeview.RemoteTreeItem ? "Edit" : "Add"} Remote Address`
     );
     if (inputAddr === undefined) return;
 
-    let inputLabel = await uihelper.promptLabelInput(
-        remoteToEdit,
-        !remoteToEdit ? "Edit Nickname" : undefined
-    );
+    let inputLabel = await uihelper.promptLabelInput(remoteToEdit);
     // user changed their mind while entering the nickname
     if (inputLabel === undefined) return;
 

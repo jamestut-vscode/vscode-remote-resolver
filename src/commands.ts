@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import * as common from './common';
 import * as remoteParse from './remoteParse';
+import * as treeview from './treeview';
 import * as uihelper from './uihelper';
 import { dataStor } from './extension';
 
@@ -21,6 +22,8 @@ export async function connectCommand(reuseWindow: boolean) {
         vscode.window.showErrorMessage(err.message);
         return;
     }
+    // show the new recent connection. The stored value is already visible, even if not awaited.
+    treeview.remoteManagerDataProvider.refresh(true);
 
     connectAuthority(currConnInfo, reuseWindow);
 }

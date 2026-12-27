@@ -6,6 +6,8 @@ export let remoteManagerDataProvider: RemoteManagerDataProvider;
 
 class RemoteManagerDataProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
 	private _connData = new common.ContainerInfo();
+	// recent connection shown, as stored in dataStor
+	private _recentRemoteInfoData: any;
 	// last loading error shown, to not repeat it whenever the window is focused
 	private _shownError: string | undefined;
 	private _onDidChangeTreeData: vscode.EventEmitter<vscode.TreeItem | undefined | void> = new vscode.EventEmitter<vscode.TreeItem | undefined | void>();
@@ -16,6 +18,13 @@ class RemoteManagerDataProvider implements vscode.TreeDataProvider<vscode.TreeIt
 	 * @param quiet Do not show an error message if the data cannot be loaded.
 	 */
 	async refresh(quiet: boolean = false) {
+		// this comes first, as it does not depend on whether the data can be loaded
+		const recentRemoteInfoData = dataStor.get(common.RECENT_CONN_KEY);
+		if (JSON.stringify(recentRemoteInfoData) !== JSON.stringify(this._recentRemoteInfoData)) {
+			this._recentRemoteInfoData = recentRemoteInfoData;
+			this._onDidChangeTreeData.fire();
+		}
+
 		let connData: common.ContainerInfo;
 		try {
 			connData = await common.getConnData();
@@ -52,9 +61,8 @@ class RemoteManagerDataProvider implements vscode.TreeDataProvider<vscode.TreeIt
 		} else {
 			// This is root element.
 			// we have a special item here: recent connection
-			const recentRemoteInfoData = dataStor.get(common.RECENT_CONN_KEY);
-			if (recentRemoteInfoData) {
-				const recentRemoteInfo = common.RemoteInfo.fromJSON(recentRemoteInfoData);
+			if (this._recentRemoteInfoData) {
+				const recentRemoteInfo = common.RemoteInfo.fromJSON(this._recentRemoteInfoData);
 				ret.push(new RecentRemoteTreeItem(recentRemoteInfo));
 			}
 		}
