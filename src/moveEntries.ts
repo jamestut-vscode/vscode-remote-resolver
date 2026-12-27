@@ -22,6 +22,12 @@ export interface Entry {
 	readonly id: string;
 }
 
+export interface MoveDestination {
+	readonly dirId: string;
+	// labels from the top level down to the folder. Empty for the top level itself.
+	readonly path: readonly string[];
+}
+
 const ROOT_ID = 'root';
 
 export function isSameEntry(a: Entry, b: Entry): boolean {
@@ -97,6 +103,58 @@ export function moveEntriesToFolder(data: FolderData, sources: readonly Entry[],
 	const remotesChanged = place(data, 'remote', remoteIds.filter(id => !dir.remoteIds.includes(id)),
 		dirId, list => list.length);
 	return dirsChanged || remotesChanged;
+}
+
+/**
+ * Move each entry one place up or down among its siblings of the same kind. Entries never
+ * pass each other: one that is stopped by the edge also stops the entry next to it.
+ * @returns false if nothing changed
+ */
+export function shiftEntries(data: FolderData, sources: readonly Entry[], direction: 'up' | 'down'): boolean {
+	const { dirIds, remoteIds } = getTopmostIds(data, sources);
+	const moving = { dir: new Set(dirIds), remote: new Set(remoteIds) };
+	const step = direction === 'up' ? -1 : 1;
+	let changed = false;
+	for (const dir of data.directories.values()) {
+		for (const kind of ['dir', 'remote'] as const) {
+			const list = getList(dir, kind);
+			// start at the edge that the entries move to
+			for (let n = 1; n < list.length; ++n) {
+				const from = direction === 'up' ? n : list.length - 1 - n;
+				const to = from + step;
+				if (moving[kind].has(list[from]) && !moving[kind].has(list[to])) {
+					[list[from], list[to]] = [list[to], list[from]];
+					changed = true;
+				}
+			}
+		}
+	}
+	return changed;
+}
+
+/**
+ * @returns The folders, in the order of the tree, that the entries can be moved to
+ */
+export function getMoveDestinations(data: FolderData, sources: readonly Entry[]): MoveDestination[] {
+	const { dirIds, remoteIds } = getTopmostIds(data, sources);
+	const ret: MoveDestination[] = [];
+	if (!dirIds.length && !remoteIds.length) return ret;
+
+	const visit = (dirId: string, path: readonly string[]) => {
+		const dir = data.directories.get(dirId);
+		// a moved folder cannot be moved into itself or its descendants
+		if (!dir || dirIds.includes(dirId)) return;
+		const hasAll = dirIds.every(id => dir.dirIds.includes(id)) &&
+			remoteIds.every(id => dir.remoteIds.includes(id));
+		if (!hasAll) {
+			ret.push({ dirId, path });
+		}
+		for (const childId of dir.dirIds) {
+			visit(childId, [...path, data.directories.get(childId)?.label ?? ""]);
+		}
+	};
+	visit(ROOT_ID, []);
+	return ret;
 }
 
 function getList(dir: FolderLists, kind: Entry['kind']): string[] {

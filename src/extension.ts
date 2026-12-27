@@ -65,6 +65,18 @@ export async function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(vscode.commands.registerCommand('remote-resolver.manager.removeFolder',
         treeviewCommands.remoteManagerRemoveDirCommand));
 
+    // these get no arguments from the keyboard and the command palette
+    context.subscriptions.push(vscode.commands.registerCommand('remote-resolver.manager.moveToFolder',
+        treeviewCommands.remoteManagerMoveToFolderCommand));
+
+    context.subscriptions.push(vscode.commands.registerCommand('remote-resolver.manager.moveUp', async (clicked, selected) => {
+        return await treeviewCommands.remoteManagerShiftCommand('up', clicked, selected);
+    }));
+
+    context.subscriptions.push(vscode.commands.registerCommand('remote-resolver.manager.moveDown', async (clicked, selected) => {
+        return await treeviewCommands.remoteManagerShiftCommand('down', clicked, selected);
+    }));
+
     // For the buttons in the view title: VSCode passes the last focused tree item to them, even
     // after clicking the empty area. Ignore it, so that these buttons always add to the root.
     context.subscriptions.push(vscode.commands.registerCommand('remote-resolver.manager.addToRoot', async () => {

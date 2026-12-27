@@ -4,6 +4,7 @@ import * as remoteParse from './remoteParse';
 import * as treeview from './treeview';
 import * as uihelper from './uihelper';
 import * as commands from './commands';
+import { getMoveDestinations, moveEntriesToFolder, shiftEntries } from './moveEntries';
 
 export async function remoteManagerEditOrAddCommand(
     remoteItem: treeview.DirectoryTreeItem | treeview.RemoteTreeItem | treeview.RecentRemoteTreeItem | undefined
@@ -107,6 +108,42 @@ export function remoteManagerRemoveDirCommand(
                 items.filter(v => common.deleteDirectory(connData, v.entryId)).length > 0);
         }
     );
+}
+
+export async function remoteManagerShiftCommand(direction: 'up' | 'down', clicked: unknown, selected: unknown) {
+    const source = treeview.getMoveSource(clicked, selected);
+    if (!source) return;
+    await treeview.moveAndReveal(source, connData => shiftEntries(connData, source.entries, direction));
+}
+
+export async function remoteManagerMoveToFolderCommand(clicked: unknown, selected: unknown) {
+    const source = treeview.getMoveSource(clicked, selected);
+    if (!source) return;
+    const connData = await uihelper.getConnDataOrShowError();
+    if (!connData) return;
+
+    const destinations = getMoveDestinations(connData, source.entries);
+    if (!destinations.length) {
+        vscode.window.showInformationMessage("There is no other folder to move to");
+        return;
+    }
+    const picked = await vscode.window.showQuickPick(
+        destinations.map(({ dirId, path }) => ({
+            label: path.length ? path.join("/") : "(Top Level)",
+            dirId
+        })),
+        {
+            title: "Move to Folder",
+            placeHolder: "Select the folder to move to"
+        }
+    );
+    if (!picked) return;
+
+    await treeview.moveAndReveal(source, connData => {
+        // refuse if it is deleted in the meantime
+        getDirInfo(connData, picked.dirId);
+        return moveEntriesToFolder(connData, source.entries, picked.dirId);
+    });
 }
 
 function getDirInfo(connData: common.ContainerInfo, dirId: string): common.DirectoryInfo {

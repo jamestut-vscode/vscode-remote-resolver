@@ -205,6 +205,29 @@ export interface MoveSource {
 let pendingMove: MoveSource | undefined;
 
 /**
+ * Get what a command has to move.
+ * @param clicked The item of the context menu. Undefined for the keyboard and the command palette.
+ * @param selected All selected items, if the clicked one is one of them.
+ */
+export function getMoveSource(clicked: unknown, selected: unknown): MoveSource | undefined {
+	const { activeItem, selection } = remoteManagerView;
+	const active = toEntry(activeItem);
+	let items: readonly unknown[];
+	let focus = toEntry(clicked);
+	if (focus) {
+		items = Array.isArray(selected) && selected.includes(clicked) ? selected : [clicked];
+	} else {
+		if (pendingMove) return pendingMove;
+		items = !activeItem || selection.includes(activeItem) ? selection : [activeItem];
+		focus = active;
+	}
+	const entries = toEntries(items);
+	if (!entries.length) return undefined;
+	focus ??= entries[0];
+	return { entries, focus, isFocused: !!active && isSameEntry(active, focus) };
+}
+
+/**
  * Move entries, then keep them selected and focused in the tree. Never rejects.
  * @param mutate See common.modifyConnData
  */

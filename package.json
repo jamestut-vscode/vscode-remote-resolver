@@ -139,6 +139,33 @@
         "title": "Delete Folder",
         "icon": "$(trash)",
         "command": "remote-resolver.manager.removeFolder"
+      },
+      {
+        "title": "Move to Folder...",
+        "category": "REH Connector",
+        "command": "remote-resolver.manager.moveToFolder"
+      },
+      {
+        "title": "Move Up",
+        "category": "REH Connector",
+        "command": "remote-resolver.manager.moveUp"
+      },
+      {
+        "title": "Move Down",
+        "category": "REH Connector",
+        "command": "remote-resolver.manager.moveDown"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "remote-resolver.manager.moveUp",
+        "key": "alt+up",
+        "when": "focusedView == remoteResolverManagerView && listFocus && !inputFocus"
+      },
+      {
+        "command": "remote-resolver.manager.moveDown",
+        "key": "alt+down",
+        "when": "focusedView == remoteResolverManagerView && listFocus && !inputFocus"
       }
     ],
     "menus": {
@@ -238,6 +265,21 @@
           "command": "remote-resolver.manager.renameFolder",
           "when": "view == remoteResolverManagerView && viewItem =~ /^remoteItemDir/",
           "group": "inline@1"
+        },
+        {
+          "command": "remote-resolver.manager.moveToFolder",
+          "when": "view == remoteResolverManagerView && viewItem =~ /^remoteItem(Dir)?$/",
+          "group": "m@1"
+        },
+        {
+          "command": "remote-resolver.manager.moveUp",
+          "when": "view == remoteResolverManagerView && viewItem =~ /^remoteItem(Dir)?$/",
+          "group": "m@2"
+        },
+        {
+          "command": "remote-resolver.manager.moveDown",
+          "when": "view == remoteResolverManagerView && viewItem =~ /^remoteItem(Dir)?$/",
+          "group": "m@3"
         }
       ],
       "commandPalette": [
@@ -280,6 +322,18 @@
         {
           "command": "remote-resolver.manager.removeFolder",
           "when": "false"
+        },
+        {
+          "command": "remote-resolver.manager.moveToFolder",
+          "when": "view.remoteResolverManagerView.visible"
+        },
+        {
+          "command": "remote-resolver.manager.moveUp",
+          "when": "view.remoteResolverManagerView.visible"
+        },
+        {
+          "command": "remote-resolver.manager.moveDown",
+          "when": "view.remoteResolverManagerView.visible"
         }
       ]
     },
