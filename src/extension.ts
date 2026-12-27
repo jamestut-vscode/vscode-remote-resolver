@@ -64,6 +64,16 @@ export async function activate(context: vscode.ExtensionContext) {
 
     context.subscriptions.push(vscode.commands.registerCommand('remote-resolver.manager.removeFolder',
         treeviewCommands.remoteManagerRemoveDirCommand));
+
+    // For the buttons in the view title: VSCode passes the last focused tree item to them, even
+    // after clicking the empty area. Ignore it, so that these buttons always add to the root.
+    context.subscriptions.push(vscode.commands.registerCommand('remote-resolver.manager.addToRoot', async () => {
+        return await treeviewCommands.remoteManagerEditOrAddCommand(undefined);
+    }));
+
+    context.subscriptions.push(vscode.commands.registerCommand('remote-resolver.manager.addFolderToRoot', async () => {
+        return await treeviewCommands.remoteManagerAddDirCommand(undefined);
+    }));
 }
 
 export function getContext(): vscode.ExtensionContext {

@@ -99,6 +99,11 @@
         "command": "remote-resolver.manager.add"
       },
       {
+        "title": "New Remote",
+        "icon": "$(add)",
+        "command": "remote-resolver.manager.addToRoot"
+      },
+      {
         "title": "Create New Remote from Recent",
         "icon": "$(add)",
         "command": "remote-resolver.manager.addRecent"
@@ -117,6 +122,11 @@
         "title": "New Folder",
         "icon": "$(new-folder)",
         "command": "remote-resolver.manager.addFolder"
+      },
+      {
+        "title": "New Folder",
+        "icon": "$(new-folder)",
+        "command": "remote-resolver.manager.addFolderToRoot"
       },
       {
         "title": "Rename Folder",
@@ -146,12 +156,12 @@
       ],
       "view/title": [
         {
-          "command": "remote-resolver.manager.add",
+          "command": "remote-resolver.manager.addToRoot",
           "when": "view == remoteResolverManagerView",
           "group": "navigation"
         },
         {
-          "command": "remote-resolver.manager.addFolder",
+          "command": "remote-resolver.manager.addFolderToRoot",
           "when": "view == remoteResolverManagerView",
           "group": "navigation"
         }
@@ -238,6 +248,10 @@
           "when": "false"
         },
         {
+          "command": "remote-resolver.manager.addToRoot",
+          "when": "false"
+        },
+        {
           "command": "remote-resolver.manager.addRecent",
           "when": "false"
         },
@@ -251,6 +265,10 @@
         },
         {
           "command": "remote-resolver.manager.addFolder",
+          "when": "false"
+        },
+        {
+          "command": "remote-resolver.manager.addFolderToRoot",
           "when": "false"
         },
         {
