@@ -6,7 +6,9 @@
   "publisher": "jamestut",
   "license": "MIT",
   "enabledApiProposals": [
-    "resolvers"
+    "resolvers",
+    "treeViewActiveItem",
+    "treeViewDropPosition"
   ],
   "private": true,
   "engines": {

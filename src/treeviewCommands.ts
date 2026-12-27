@@ -62,17 +62,49 @@ export async function remoteManagerEditOrAddCommand(
     });
 }
 
-export function remoteManagerRemoveRemoteCommand(remoteItem: treeview.RemoteTreeItem) {
-    uihelper.remoteDeleteConfirmDialog(remoteItem.remoteInfo, () => {
-        treeview.modifyConnData(connData => common.deleteRemote(connData, remoteItem.entryId));
-    });
+/**
+ * @param selected All selected items, if the clicked one is one of them.
+ * @returns the items of the same kind as the clicked one that a command has to act on
+ */
+function getSelectedItems<T extends vscode.TreeItem>(
+    clicked: T,
+    selected: readonly vscode.TreeItem[] | undefined,
+    kind: new (...args: any[]) => T
+): T[] {
+    if (!selected?.includes(clicked)) return [clicked];
+    return selected.filter((v): v is T => v instanceof kind);
 }
 
-export function remoteManagerRemoveDirCommand(dirItem: treeview.DirectoryTreeItem) {
+export function remoteManagerRemoveRemoteCommand(
+    remoteItem: treeview.RemoteTreeItem,
+    selected?: readonly vscode.TreeItem[]
+) {
+    const items = getSelectedItems(remoteItem, selected, treeview.RemoteTreeItem);
+    const confirmed = () => {
+        treeview.modifyConnData(connData =>
+            // some might be deleted already
+            items.filter(v => common.deleteRemote(connData, v.entryId)).length > 0);
+    };
+    if (items.length === 1) {
+        uihelper.remoteDeleteConfirmDialog(items[0].remoteInfo, confirmed);
+    } else {
+        uihelper.commonDeleteConfirmDialog(`Confirm delete ${items.length} remotes`, confirmed);
+    }
+}
+
+export function remoteManagerRemoveDirCommand(
+    dirItem: treeview.DirectoryTreeItem,
+    selected?: readonly vscode.TreeItem[]
+) {
+    const items = getSelectedItems(dirItem, selected, treeview.DirectoryTreeItem);
     uihelper.commonDeleteConfirmDialog(
-        `Confirm delete '${dirItem.label}' and all of its entries`,
+        items.length === 1 ?
+            `Confirm delete '${items[0].label}' and all of its entries` :
+            `Confirm delete ${items.length} folders and all of their entries`,
         () => {
-            treeview.modifyConnData(connData => common.deleteDirectory(connData, dirItem.entryId));
+            treeview.modifyConnData(connData =>
+                // some might be deleted already, also along with a folder above them
+                items.filter(v => common.deleteDirectory(connData, v.entryId)).length > 0);
         }
     );
 }
